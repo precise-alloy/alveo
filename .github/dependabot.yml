@@ -1,0 +1,150 @@
+# Dependabot version updates for Alveo.
+#
+# Reference: https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference
+#
+# Supply-chain policy shared by every entry:
+# - `cooldown` makes Dependabot ignore a release as a version-update candidate
+#   until it has been public for a week. Most malicious npm and Actions
+#   releases are detected and pulled within days, so this trades a short delay
+#   for not being an early adopter of a compromised publish. It is a delay, not
+#   a guarantee: when Dependabot regenerates `bun.lock`, Bun re-resolves
+#   transitive dependencies without a minimum release age.
+# - Updates only open pull requests. Nothing is auto-merged, and every PR runs
+#   the cross-platform `Package tests` workflow (`bun run test:ci`).
+
+version: 2
+
+updates:
+  # Root package, published to npm as `alveo`. Bun owns `bun.lock`, so this
+  # must use the `bun` ecosystem: the `npm` ecosystem refuses to run against a
+  # Bun-only lockfile and cannot update it.
+  #
+  # Limitations of the `bun` ecosystem (as of this writing):
+  # - It supports version updates only. Dependabot never opens security-update
+  #   PRs for `bun.lock`, so fixes for vulnerable root dependencies arrive
+  #   through these weekly version updates and are subject to the cooldown.
+  # - `groups.dependency-type`, `versioning-strategy`, and `prefix-development`
+  #   are unsupported, so groups below are split by package name and semver
+  #   level instead of production/development.
+  # - `package.json` has no `description`, so Dependabot classifies the package
+  #   as an application and raises version floors (`increase`) rather than
+  #   widening ranges, matching how this repository already bumps them.
+  - package-ecosystem: bun
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    # The default limit of five is easily exhausted by unmerged major-version
+    # PRs, which would also block the grouped minor/patch PR. Because Bun has no
+    # security updates, that grouped PR matters. Ten reduces, but does not
+    # remove, that risk: the limit reserves no slots for groups, so triage or
+    # close deferred majors when the queue fills.
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      # Dependabot also rewrites a `peerDependencies` entry when its range is
+      # textually identical to the devDependency being bumped, which raises the
+      # range that consumers must satisfy. React and React Router share ranges
+      # across devDependencies and peerDependencies, and `src/package.test.ts`
+      # requires the starter template's ranges to equal those peers.
+      #
+      # This group deliberately includes majors: `react` and `react-dom` must
+      # move in lockstep, so separate major PRs would leave them on
+      # incompatible versions.
+      #
+      # Expected maintainer step: the package test fails on these PRs until a
+      # maintainer pushes a commit that copies the new root `peerDependencies`
+      # ranges into `template/package.json`, and confirms the consumer-facing
+      # peer-range change is intended for the next release. Dependabot stops
+      # rebasing a PR once someone else pushes to it, so either merge that PR
+      # promptly or move the update to a maintainer branch and close the bot PR.
+      # A parked PR keeps this group from receiving fresh updates.
+      react:
+        patterns:
+          - react
+          - react-dom
+          - react-router-dom
+          - '@types/react'
+          - '@types/react-dom'
+      # Everything else that stays within its current major goes into a single
+      # weekly PR. Major updates fall through to individual PRs so breaking
+      # changes are reviewed one at a time.
+      minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
+  # Starter template copied by `alveo create`. It ships without a lockfile, so
+  # the `npm` ecosystem performs manifest-only updates here. Do not switch this
+  # to `bun`: that ecosystem falls back to the parent `bun.lock`, which belongs
+  # to the root package.
+  #
+  # Without a lockfile, caret ranges have no resolved version. Dependabot then
+  # treats them as library requirements and, by default, leaves a range alone
+  # while it still admits the new release. It also cannot classify them as
+  # major, minor, or patch, so `update-types` groups would not batch them.
+  # Instead, raise floors explicitly (matching how the starter is kept current
+  # at release time) and batch every template update into one monthly PR.
+  #
+  # Root CI does not install the starter's dependencies. Before merging a
+  # template PR, scaffold a starter from it, run `bun install`, and run the
+  # starter's `lint`, `test:ci`, and `build` scripts. Also compare each updated
+  # package's `engines.node` with the starter's `engines.node`; if a bump needs
+  # a newer Node line, decide whether to raise the starter's Node requirement
+  # or ignore that version.
+  - package-ecosystem: npm
+    directory: /template
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    versioning-strategy: increase
+    commit-message:
+      prefix: chore(template)
+    ignore:
+      # `alveo create` rewrites this range to the running package version
+      # (`src/scaffold.ts`), so a bump here would never reach a scaffolded app.
+      - dependency-name: alveo
+      # These must stay equal to the root `peerDependencies`
+      # (`src/package.test.ts`) and are synced through the root `react` group.
+      - dependency-name: react
+      - dependency-name: react-dom
+      - dependency-name: react-router-dom
+      # The starter must satisfy `alveo`'s optional `typescript` peer range
+      # (`^6.0.0` in the root `package.json`) and `@typescript-eslint`'s
+      # supported TypeScript range. Lift this together with the root peer range.
+      - dependency-name: typescript
+        versions: ['>=7']
+      # The exact-pinned `eslint-plugin-import`, `eslint-plugin-jsx-a11y`, and
+      # `eslint-plugin-react` versions declare support only through ESLint 9.
+      # Lift this once those plugins support ESLint 10, as a deliberate migration.
+      - dependency-name: eslint
+        versions: ['>=10']
+    groups:
+      template:
+        patterns:
+          - '*'
+
+  # Workflows in `.github/workflows`. Dependabot keeps SHA-pinned actions such
+  # as `oven-sh/setup-bun` on a commit SHA and refreshes the trailing version
+  # comment, which must name an existing tag exactly (for example `v2.2.0`).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: ci(deps)
+    groups:
+      # Routine action updates are batched. Majors fall through to individual
+      # PRs because PR CI does not exercise the tag-triggered publish workflow,
+      # so runtime or input changes there need a deliberate review.
+      github-actions:
+        patterns:
+          - '*'
+        update-types:
+          - minor
+          - patch
